@@ -260,6 +260,7 @@
       langs +
       "</select></label>" +
       '<label class="field"><span>Тема</span><select id="set-theme"><option value="auto">Как в системе</option><option value="light">Светлая</option><option value="dark">Тёмная</option></select></label>' +
+      '<label class="field"><span>Листание</span><select id="set-paging"><option value="pages">Страницы</option><option value="scroll">Прокрутка</option></select></label>' +
       '<div class="row"><button type="button" class="btn" data-action="font" data-delta="-2">А−</button><button type="button" class="btn" data-action="font" data-delta="2">А+</button></div>' +
       '<p class="hint" id="font-label"></p></section>' +
       '<section class="card"><h2>Перевод</h2>' +
@@ -272,6 +273,7 @@
       "<p>Только свободные источники: Project Gutenberg, Standard Ebooks и публичные книги Open Library / Internet Archive. Свой файл никуда не отправляется, пока вы сами не нажмёте перевод — тогда уходят короткие куски текста.</p></section>";
     $("set-target").value = settings.target;
     $("set-theme").value = settings.theme;
+    $("set-paging").value = settings.paging === "scroll" ? "scroll" : "pages";
     $("set-engine").value = Knigi.translate.engineOf(settings);
     paintEngineFields();
     $("font-label").textContent = "Размер текста: " + settings.fontSize;
@@ -300,8 +302,19 @@
     }
     const chapters = await Knigi.db.chaptersOf(id);
     if (token !== state.renderToken) return;
-    const index = Math.min(book.position && book.position.chapter ? book.position.chapter : 0, Math.max(0, chapters.length - 1));
-    state.reader = { book, chapters, index };
+    const saved = book.position || { chapter: 0, paragraph: 0, ratio: 0 };
+    const index = Math.min(saved.chapter || 0, Math.max(0, chapters.length - 1));
+    state.reader = {
+      book,
+      chapters,
+      index,
+      panel: "",
+      anchor: {
+        chapter: index,
+        paragraph: saved.chapter === index ? saved.paragraph || 0 : 0,
+        ratio: saved.chapter === index ? saved.ratio || 0 : 0,
+      },
+    };
     state.job = await Knigi.db.getJob(id);
     paintReader();
   }
@@ -312,47 +325,62 @@
     return "Тема: авто";
   }
 
+  function pagingMode() {
+    return state.settings && state.settings.paging === "scroll" ? "scroll" : "pages";
+  }
+
   function paintReader() {
     const reader = state.reader;
     if (!reader) return;
     const book = reader.book;
-    const options = reader.chapters
-      .map((chapter, index) => '<option value="' + index + '">' + esc(chapter.title || "Глава " + (index + 1)) + "</option>")
-      .join("");
+    const paging = pagingMode() === "pages";
     $("main").innerHTML =
-      '<div class="reader"><div class="read-bar"><button type="button" class="btn" data-action="back">Полка</button><div class="read-title">' +
+      '<div class="reader">' +
+      '<div id="scroller" class="read-stage' +
+      (paging ? " is-pages" : "") +
+      '"><div id="spread" class="spread"><article id="chapter"></article></div>' +
+      '<button type="button" id="dog-ear" class="dog-ear" data-action="dog-ear" aria-label="Загнуть уголок" aria-pressed="false"><span class="fold" aria-hidden="true"><i></i><b></b></span></button></div>' +
+      '<p id="reader-note" class="reader-toast" hidden></p>' +
+      '<div id="chrome" class="read-chrome" hidden>' +
+      '<div class="read-bar"><button type="button" class="btn" data-action="back">Полка</button><div class="read-title">' +
       esc(book.title) +
-      '</div><button type="button" class="btn icon-btn" data-action="font" data-delta="-2" aria-label="Мельче">А−</button><button type="button" class="btn icon-btn" data-action="font" data-delta="2" aria-label="Крупнее">А+</button></div>' +
-      '<div class="read-tools"><div class="seg">' +
+      '</div></div>' +
+      '<button type="button" class="chrome-scrim" data-action="toggle-chrome" aria-label="Закрыть меню"></button>' +
+      '<div class="read-menu">' +
+      '<div class="read-actions">' +
+      '<button type="button" class="btn" data-action="toc">Содержание</button>' +
+      '<button type="button" class="btn" data-action="bookmarks">Закладки</button>' +
+      '<button type="button" class="btn btn-primary" data-action="bookmark">🔖 Закладка</button>' +
+      "</div>" +
+      '<div class="read-actions font-actions">' +
+      '<button type="button" class="btn" data-action="font" data-delta="-2" aria-label="Мельче">А−</button>' +
+      '<button type="button" class="btn" data-action="font" data-delta="2" aria-label="Крупнее">А+</button>' +
+      "</div>" +
+      '<p id="page-label" class="page-label"></p>' +
+      '<p id="progress-label" class="progress-line"></p>' +
+      '<button type="button" class="btn btn-primary return-place" id="return-place" data-action="return-place" hidden>К последнему месту</button>' +
+      '<div class="seg">' +
       viewBtn("original", "Оригинал") +
       viewBtn("translation", "Перевод") +
       viewBtn("both", "Оба") +
       '</div><button type="button" class="btn" data-action="cycle-theme">' +
       esc(themeLabel()) +
-      '</button><label class="field"><span>Глава</span><select id="chapter-select">' +
-      options +
-      "</select></label></div>" +
-      '<div id="scroller" class="read-scroll"><p class="hint read-meta">' +
-      esc([book.author, book.sourceLabel || "Файл", book.note].filter(Boolean).join(" · ")) +
-      '</p><article id="chapter"></article><p id="reader-note" class="hint" hidden></p>' +
-      '<p class="hint" id="engine-now"></p>' +
+      '</button><p class="hint" id="engine-now"></p>' +
       '<div class="row"><button type="button" class="btn btn-primary" data-action="tr-chapter">Перевести главу</button><button type="button" class="btn" data-action="re-chapter">Заново</button></div>' +
       '<div class="row"><button type="button" class="btn" data-action="tr-book">Всю книгу</button></div>' +
       '<div class="row"><button type="button" class="btn" data-action="export-txt">Скачать TXT</button><button type="button" class="btn" data-action="export-epub">Скачать EPUB</button></div>' +
       (book.pageUrl ? '<p class="hint"><a href="' + esc(book.pageUrl) + '" target="_blank" rel="noopener">Страница источника</a></p>' : "") +
-      '</div><div id="jobbar"></div><div class="read-nav"><button type="button" class="btn" data-action="prev">Назад</button><button type="button" class="btn" data-action="next">Дальше</button></div></div>';
-    const select = $("chapter-select");
-    select.value = String(reader.index);
+      '<div id="jobbar"></div></div></div>' +
+      '<div id="sheet" class="sheet" hidden><div class="sheet-bar"><h2 id="sheet-title">Содержание</h2><button type="button" class="btn" data-action="close-sheet">Закрыть</button></div><div id="sheet-body" class="sheet-body"></div></div></div>';
     const engineNow = $("engine-now");
     if (engineNow) engineNow.textContent = "Движок: " + Knigi.translate.engineLabel(Knigi.translate.engineOf(state.settings));
     paintChapter(true);
     paintJob();
-    const scroller = $("scroller");
-    const ratio = book.position && book.position.chapter === reader.index ? book.position.ratio || 0 : 0;
-    requestAnimationFrame(() => {
-      if (ratio && scroller.scrollHeight > scroller.clientHeight) {
-        scroller.scrollTop = ratio * (scroller.scrollHeight - scroller.clientHeight);
-      }
+    const place = reader.anchor || { chapter: reader.index, paragraph: 0, ratio: 0 };
+    const showMark = (place.chapter || 0) > 0 || (place.paragraph || 0) > 0 || (place.ratio || 0) > 0.02;
+    revealPlace(place, showMark, () => {
+      paintReturn();
+      paintPageLabel();
     });
   }
 
@@ -402,14 +430,16 @@
         if (!original[i] && !other[i]) continue;
         const pair = document.createElement("div");
         pair.className = "both";
+        pair.dataset.p = String(i);
         pair.append(column("Оригинал", original[i] || ""));
         pair.append(column("Перевод", other[i] || ""));
         box.append(pair);
       }
     } else {
       const list = view === "translation" ? translated.paragraphs : chapter.paragraphs;
-      (list || []).forEach((paragraph) => {
+      (list || []).forEach((paragraph, index) => {
         const p = document.createElement("p");
+        p.dataset.p = String(index);
         p.textContent = paragraph;
         box.append(p);
       });
@@ -486,25 +516,583 @@
     node.textContent = message || "";
   }
 
-  async function remember() {
+  let scrollTimer = 0;
+  let markTimer = 0;
+
+  function stageBox() {
+    const stage = $("scroller");
+    if (!stage) return { width: 1, height: 1, padTop: 0, padBottom: 0 };
+    const style = getComputedStyle(stage);
+    const padTop = parseFloat(style.paddingTop) || 0;
+    const padBottom = parseFloat(style.paddingBottom) || 0;
+    return {
+      width: Math.max(1, stage.clientWidth),
+      height: Math.max(1, stage.clientHeight - padTop - padBottom),
+      padTop,
+      padBottom,
+    };
+  }
+
+  function layoutPages() {
     const reader = state.reader;
-    const scroller = $("scroller");
-    if (!reader || !scroller) return;
-    const height = scroller.scrollHeight - scroller.clientHeight;
-    const ratio = height > 0 ? scroller.scrollTop / height : 0;
-    reader.book.position = { chapter: reader.index, ratio };
-    try {
-      await Knigi.db.putBook(reader.book);
-    } catch {
-      /* position returns on the next successful save */
+    const stage = $("scroller");
+    const spread = $("spread");
+    if (!reader || !stage || !spread) return;
+    if (pagingMode() !== "pages") {
+      stage.classList.remove("is-pages");
+      spread.style.cssText = "";
+      reader.pageCount = 1;
+      reader.pageIndex = 0;
+      reader.pageStride = stage.clientWidth || 1;
+      return;
+    }
+    stage.classList.add("is-pages");
+    const box = stageBox();
+    spread.style.position = "absolute";
+    spread.style.top = box.padTop + "px";
+    spread.style.left = "0";
+    spread.style.height = box.height + "px";
+    spread.style.width = "auto";
+    spread.style.columnWidth = box.width + "px";
+    spread.style.columnGap = "0px";
+    spread.style.columnFill = "auto";
+    spread.style.transform = "none";
+    spread.style.transition = "none";
+    reader.pageStride = box.width;
+    reader.pageCount = Math.max(1, Math.round(spread.scrollWidth / box.width));
+    if (reader.pageIndex == null || reader.pageIndex < 0) reader.pageIndex = 0;
+    if (reader.pageIndex > reader.pageCount - 1) reader.pageIndex = reader.pageCount - 1;
+    indexPages();
+  }
+
+  function indexPages() {
+    const reader = state.reader;
+    const spread = $("spread");
+    if (!reader || !spread) return;
+    const stride = reader.pageStride || 1;
+    const origin = spread.getBoundingClientRect().left;
+    const map = [];
+    document.querySelectorAll("#chapter [data-p]").forEach((node) => {
+      const x = node.getBoundingClientRect().left - origin;
+      const page = Math.max(0, Math.min((reader.pageCount || 1) - 1, Math.floor(x / stride + 0.02)));
+      if (!map[page]) map[page] = [];
+      map[page].push(Number(node.dataset.p) || 0);
+    });
+    reader.pageMap = map;
+  }
+
+  function applyPage(animate) {
+    const reader = state.reader;
+    const spread = $("spread");
+    if (!reader || !spread || pagingMode() !== "pages") return;
+    const stride = reader.pageStride || stageBox().width;
+    spread.style.transition = animate ? "transform 0.28s ease" : "none";
+    spread.style.transform = "translateX(" + -((reader.pageIndex || 0) * stride) + "px)";
+  }
+
+  function pageOfNode(node) {
+    const reader = state.reader;
+    const spread = $("spread");
+    if (!node || !reader || !spread) return 0;
+    const stride = reader.pageStride || stageBox().width;
+    const x = node.getBoundingClientRect().left - spread.getBoundingClientRect().left;
+    const page = Math.floor(x / stride + 0.02);
+    return Math.max(0, Math.min((reader.pageCount || 1) - 1, page));
+  }
+
+  function pageOfParagraph(index) {
+    const map = state.reader && state.reader.pageMap;
+    if (map) {
+      for (let page = 0; page < map.length; page += 1) {
+        if ((map[page] || []).indexOf(index) >= 0) return page;
+      }
+    }
+    const node = document.querySelector('#chapter [data-p="' + index + '"]');
+    return node ? pageOfNode(node) : 0;
+  }
+
+  function firstParagraphOnPage(page) {
+    const map = state.reader && state.reader.pageMap;
+    if (map && map[page] && map[page].length) return map[page][0];
+    return 0;
+  }
+
+  function paragraphOnCurrentPage(index) {
+    if (pagingMode() !== "pages" || !state.reader) return false;
+    return pageOfParagraph(index || 0) === (state.reader.pageIndex || 0);
+  }
+
+  function paintPageLabel() {
+    const reader = state.reader;
+    if (!reader) return;
+    const label = $("page-label");
+    const progress = $("progress-label");
+    const here = currentPlace();
+    if (label) {
+      if (pagingMode() === "pages") {
+        label.hidden = false;
+        label.textContent = "Страница " + ((reader.pageIndex || 0) + 1) + " из " + (reader.pageCount || 1);
+      } else {
+        label.hidden = true;
+        label.textContent = "";
+      }
+    }
+    if (progress) progress.textContent = "Прочитано " + progressPercent(reader.chapters, here.chapter, here.paragraph) + "%";
+  }
+
+  function hideChrome() {
+    const chrome = $("chrome");
+    if (chrome) chrome.hidden = true;
+  }
+
+  function toggleChrome() {
+    const chrome = $("chrome");
+    if (!chrome) return;
+    chrome.hidden = !chrome.hidden;
+    if (!chrome.hidden) {
+      paintPageLabel();
+      paintReturn();
     }
   }
 
-  let scrollTimer = 0;
+  function currentPlace() {
+    const reader = state.reader;
+    const scroller = $("scroller");
+    if (!reader || !scroller) return { chapter: 0, paragraph: 0, ratio: 0 };
+    if (pagingMode() === "pages" && reader.pageCount) {
+      const paragraph = firstParagraphOnPage(reader.pageIndex || 0);
+      const ratio = reader.pageCount > 1 ? (reader.pageIndex || 0) / (reader.pageCount - 1) : 0;
+      return { chapter: reader.index, paragraph, ratio };
+    }
+    const height = scroller.scrollHeight - scroller.clientHeight;
+    const ratio = height > 0 ? scroller.scrollTop / height : 0;
+    const nodes = [...scroller.querySelectorAll("[data-p]")];
+    const edge = scroller.getBoundingClientRect().top + 16;
+    let paragraph = 0;
+    for (const node of nodes) {
+      if (node.getBoundingClientRect().bottom > edge + 8) {
+        paragraph = Number(node.dataset.p) || 0;
+        break;
+      }
+    }
+    return { chapter: reader.index, paragraph, ratio };
+  }
+
+  function isAhead(here, anchor) {
+    if (!anchor) return true;
+    if ((here.chapter || 0) !== (anchor.chapter || 0)) return (here.chapter || 0) > (anchor.chapter || 0);
+    if ((here.paragraph || 0) !== (anchor.paragraph || 0)) return (here.paragraph || 0) > (anchor.paragraph || 0);
+    return (here.ratio || 0) > (anchor.ratio || 0) + 0.02;
+  }
+
+  function sameParagraph(here, anchor) {
+    return !!here && !!anchor && (here.chapter || 0) === (anchor.chapter || 0) && (here.paragraph || 0) === (anchor.paragraph || 0);
+  }
+
+  function leftThePlace(here, anchor) {
+    if (!anchor || !here) return false;
+    if ((here.chapter || 0) !== (anchor.chapter || 0)) return (here.chapter || 0) < (anchor.chapter || 0);
+    if (pagingMode() === "pages") {
+      if ((here.paragraph || 0) >= (anchor.paragraph || 0)) return false;
+      return !paragraphOnCurrentPage(anchor.paragraph || 0);
+    }
+    if ((here.paragraph || 0) !== (anchor.paragraph || 0)) return (here.paragraph || 0) < (anchor.paragraph || 0);
+    return (anchor.ratio || 0) - (here.ratio || 0) > 0.06;
+  }
+
+  function progressPercent(chapters, chapterIndex, paragraph) {
+    let total = 0;
+    let done = 0;
+    chapters.forEach((chapter, index) => {
+      const count = Math.max(1, (chapter.paragraphs || []).length);
+      total += count;
+      if (index < chapterIndex) done += count;
+      else if (index === chapterIndex) done += Math.min(paragraph || 0, count);
+    });
+    if (!total) return 0;
+    return Math.min(100, Math.max(0, Math.round((done / total) * 100)));
+  }
+
+  function clearStopMark() {
+    clearTimeout(markTimer);
+    const mark = $("stop-mark");
+    if (mark) mark.remove();
+    document.querySelectorAll(".stop-paragraph").forEach((node) => node.classList.remove("stop-paragraph"));
+  }
+
+  function insertStopMark(node) {
+    clearStopMark();
+    const mark = document.createElement("span");
+    mark.id = "stop-mark";
+    mark.className = "stop-mark";
+    mark.textContent = "Вы остановились здесь";
+    node.prepend(mark);
+    node.classList.add("stop-paragraph");
+    markTimer = setTimeout(() => {
+      mark.classList.add("out");
+      node.classList.remove("stop-paragraph");
+      setTimeout(() => {
+        if (mark.parentNode) mark.remove();
+      }, 700);
+    }, 5200);
+  }
+
+  function revealPlace(place, showMark, done) {
+    const scroller = $("scroller");
+    if (!scroller || !place) return;
+    const index = place.paragraph || 0;
+    const node = scroller.querySelector('[data-p="' + index + '"]');
+    if (showMark && node) insertStopMark(node);
+    if (pagingMode() === "pages") {
+      requestAnimationFrame(() => {
+        layoutPages();
+        state.reader.pageIndex = pageOfParagraph(index);
+        applyPage(false);
+        paintPageLabel();
+        paintDogEar();
+        if (done) done();
+        else paintReturn();
+      });
+      return;
+    }
+    const align = () => {
+      const target = node;
+      if (!target) {
+        const height = scroller.scrollHeight - scroller.clientHeight;
+        if (place.ratio && height > 0) scroller.scrollTop = place.ratio * height;
+      } else {
+        const delta = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+        scroller.scrollTop += delta - 6;
+      }
+      paintDogEar();
+      if (done) done();
+      else paintReturn();
+    };
+    requestAnimationFrame(() => requestAnimationFrame(align));
+  }
+
+  function turnPage(delta) {
+    const reader = state.reader;
+    if (!reader || pagingMode() !== "pages") return;
+    hideChrome();
+    const next = (reader.pageIndex || 0) + delta;
+    if (next >= 0 && next < (reader.pageCount || 1)) {
+      reader.pageIndex = next;
+      applyPage(true);
+      paintPageLabel();
+      paintDogEar();
+      remember(false).catch(() => {});
+      return;
+    }
+    if (delta > 0 && reader.index < reader.chapters.length - 1) {
+      reader.index += 1;
+      reader.pageIndex = 0;
+      paintChapter(true);
+      requestAnimationFrame(() => {
+        layoutPages();
+        reader.pageIndex = 0;
+        applyPage(false);
+        paintPageLabel();
+        paintDogEar();
+        remember(false).catch(() => {});
+      });
+      return;
+    }
+    if (delta < 0 && reader.index > 0) {
+      reader.index -= 1;
+      paintChapter(true);
+      requestAnimationFrame(() => {
+        layoutPages();
+        reader.pageIndex = Math.max(0, (reader.pageCount || 1) - 1);
+        applyPage(false);
+        paintPageLabel();
+        paintDogEar();
+        paintReturn();
+      });
+    }
+  }
+
+  function pointInDogEar(clientX, clientY) {
+    const ear = $("dog-ear");
+    if (!ear || ear.hidden) return false;
+    const rect = ear.getBoundingClientRect();
+    return clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom;
+  }
+
+  function paintDogEar() {
+    const button = $("dog-ear");
+    const reader = state.reader;
+    markInlineDogEars();
+    if (!button || !reader) return;
+    if (pagingMode() !== "pages") {
+      button.hidden = true;
+      button.classList.remove("on");
+      return;
+    }
+    button.hidden = false;
+    const paragraph = firstParagraphOnPage(reader.pageIndex || 0);
+    const folded = (reader.book.bookmarks || []).some((item) => item.chapter === reader.index && item.paragraph === paragraph);
+    button.classList.toggle("on", folded);
+    button.setAttribute("aria-pressed", folded ? "true" : "false");
+    button.setAttribute("aria-label", folded ? "Разогнуть уголок" : "Загнуть уголок");
+  }
+
+  function markInlineDogEars() {
+    document.querySelectorAll("#chapter .inline-dogear").forEach((node) => node.remove());
+    document.querySelectorAll("#chapter [data-p]").forEach((node) => node.classList.remove("has-dogear"));
+    const reader = state.reader;
+    if (!reader || pagingMode() === "pages") return;
+    (reader.book.bookmarks || []).forEach((item) => {
+      if (item.chapter !== reader.index) return;
+      const node = document.querySelector('#chapter [data-p="' + item.paragraph + '"]');
+      if (!node) return;
+      node.classList.add("has-dogear");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "inline-dogear";
+      button.dataset.action = "dog-ear-off";
+      button.dataset.id = item.id;
+      button.setAttribute("aria-label", "Разогнуть уголок");
+      node.append(button);
+    });
+  }
+
+  async function toggleDogEar() {
+    const reader = state.reader;
+    if (!reader || pagingMode() !== "pages") return;
+    const paragraph = firstParagraphOnPage(reader.pageIndex || 0);
+    const existing = (reader.book.bookmarks || []).find((item) => item.chapter === reader.index && item.paragraph === paragraph);
+    if (existing) {
+      await deleteBookmark(existing.id);
+      readerNote("Уголок разогнут.");
+      return;
+    }
+    await addBookmark();
+  }
+
+  let gesture = null;
+
+  function onPointerDown(event) {
+    if (!$("scroller") || !event.target.closest("#scroller")) return;
+    if (event.target.closest("a, button, input, select, label")) return;
+    gesture = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    if (event.currentTarget.setPointerCapture) {
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId);
+      } catch {
+        /* the gesture still ends on pointerup */
+      }
+    }
+  }
+
+  function onPointerMove(event) {
+    if (!gesture || gesture.id !== event.pointerId || pagingMode() !== "pages") return;
+    const dx = event.clientX - gesture.x;
+    if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(event.clientY - gesture.y)) event.preventDefault();
+  }
+
+  function onPointerUp(event) {
+    if (!gesture || gesture.id !== event.pointerId) return;
+    const start = gesture;
+    gesture = null;
+    const dx = event.clientX - start.x;
+    const dy = event.clientY - start.y;
+    const stage = $("scroller");
+    if (!stage) return;
+    const rect = stage.getBoundingClientRect();
+    const x = event.clientX - rect.left;
+    if (pointInDogEar(event.clientX, event.clientY)) return;
+    if (pagingMode() === "pages" && Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy)) {
+      turnPage(dx < 0 ? 1 : -1);
+      return;
+    }
+    if (Math.abs(dx) > 12 || Math.abs(dy) > 12) return;
+    if (pagingMode() === "pages") {
+      const ratio = rect.width ? x / rect.width : 0.5;
+      if (ratio < 0.3) turnPage(-1);
+      else if (ratio > 0.7) turnPage(1);
+      else toggleChrome();
+      return;
+    }
+    const ratio = rect.width ? x / rect.width : 0.5;
+    if (ratio > 0.3 && ratio < 0.7) toggleChrome();
+  }
+
+  function paintReturn() {
+    const button = $("return-place");
+    const reader = state.reader;
+    if (!button || !reader) return;
+    button.hidden = !reader.anchor || !leftThePlace(currentPlace(), reader.anchor);
+  }
+
+  async function remember(adoptHere) {
+    const reader = state.reader;
+    if (!reader || !$("scroller")) return;
+    const here = currentPlace();
+    if (!reader.anchor) reader.anchor = Object.assign({ chapter: reader.index, paragraph: 0, ratio: 0 }, reader.book.position || {});
+    const movingOn = isAhead(here, reader.anchor) || (sameParagraph(here, reader.anchor) && (here.ratio || 0) + 0.01 >= (reader.anchor.ratio || 0));
+    if (adoptHere || movingOn) {
+      reader.anchor = here;
+      reader.book.position = here;
+      reader.book.lastReadAt = Date.now();
+      try {
+        await Knigi.db.putBook(reader.book);
+      } catch {
+        /* the next pause will try again */
+      }
+    }
+    paintReturn();
+  }
+
+  function flushReading() {
+    clearTimeout(scrollTimer);
+    remember(false).catch(() => {});
+  }
 
   function onScroll() {
     clearTimeout(scrollTimer);
-    scrollTimer = setTimeout(remember, 400);
+    paintReturn();
+    scrollTimer = setTimeout(() => {
+      remember(false).catch(() => {});
+    }, 350);
+  }
+
+  function snippetOf(chapter, paragraph) {
+    const text = String(((chapter && chapter.paragraphs) || [])[paragraph] || "").replace(/\s+/g, " ").trim();
+    if (!text) return "Без текста";
+    return text.length > 90 ? text.slice(0, 87) + "…" : text;
+  }
+
+  function paintSheet() {
+    const sheet = $("sheet");
+    const reader = state.reader;
+    if (!sheet || !reader) return;
+    if (!reader.panel) {
+      sheet.hidden = true;
+      return;
+    }
+    sheet.hidden = false;
+    const title = $("sheet-title");
+    const body = $("sheet-body");
+    if (reader.panel === "toc") {
+      if (title) title.textContent = "Содержание";
+      const here = currentPlace();
+      const pct = progressPercent(reader.chapters, here.chapter, here.paragraph);
+      const rows = reader.chapters
+        .map((chapter, index) => {
+          const on = index === reader.index ? " on" : "";
+          return (
+            '<button type="button" class="sheet-row' +
+            on +
+            '" data-action="toc-go" data-index="' +
+            index +
+            '"><span>' +
+            esc(chapter.title || "Глава " + (index + 1)) +
+            "</span>" +
+            (index === reader.index ? '<span class="sheet-now">сейчас</span>' : "") +
+            "</button>"
+          );
+        })
+        .join("");
+      body.innerHTML =
+        '<p class="progress-line">Прочитано ' +
+        pct +
+        '%</p><div class="track sheet-track" aria-hidden="true"><div class="fill" style="width:' +
+        pct +
+        '%"></div></div>' +
+        rows;
+      return;
+    }
+    if (title) title.textContent = "Закладки";
+    const items = Array.isArray(reader.book.bookmarks) ? reader.book.bookmarks : [];
+    if (!items.length) {
+      body.innerHTML = '<p class="empty">Закладок пока нет. Нажмите «Закладка» или загните уголок страницы.</p>';
+      return;
+    }
+    body.innerHTML = items
+      .map(
+        (item) =>
+          '<article class="sheet-card"><button type="button" class="sheet-row" data-action="bookmark-go" data-id="' +
+          esc(item.id) +
+          '"><span class="sheet-chapter">' +
+          esc(item.chapterTitle || "Глава") +
+          '</span><span class="hint">' +
+          esc(item.snippet || "") +
+          '</span></button><button type="button" class="btn btn-danger" data-action="bookmark-del" data-id="' +
+          esc(item.id) +
+          '">Удалить</button></article>'
+      )
+      .join("");
+  }
+
+  function openSheet(panel) {
+    if (!state.reader) return;
+    hideChrome();
+    state.reader.panel = panel;
+    paintSheet();
+  }
+
+  function closeSheet() {
+    if (!state.reader) return;
+    state.reader.panel = "";
+    paintSheet();
+  }
+
+  function jumpInBook(place, showMark) {
+    const reader = state.reader;
+    if (!reader || !place) return;
+    closeSheet();
+    const next = Math.min(Math.max(0, place.chapter || 0), Math.max(0, reader.chapters.length - 1));
+    if (reader.index !== next) {
+      reader.index = next;
+      paintChapter(true);
+      const select = $("chapter-select");
+      if (select) select.value = String(next);
+    }
+    revealPlace({ chapter: next, paragraph: place.paragraph || 0, ratio: place.ratio || 0 }, showMark);
+    setTimeout(paintReturn, 80);
+  }
+
+  async function addBookmark() {
+    const reader = state.reader;
+    if (!reader) return;
+    const here = currentPlace();
+    const chapter = reader.chapters[here.chapter] || {};
+    const bookmarks = Array.isArray(reader.book.bookmarks) ? reader.book.bookmarks.slice() : [];
+    if (bookmarks.some((item) => item.chapter === here.chapter && item.paragraph === here.paragraph)) {
+      readerNote("Такая закладка уже есть.");
+      return;
+    }
+    bookmarks.unshift({
+      id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      chapter: here.chapter,
+      paragraph: here.paragraph,
+      chapterTitle: chapter.title || "Глава " + (here.chapter + 1),
+      snippet: snippetOf(chapter, here.paragraph),
+      createdAt: Date.now(),
+    });
+    reader.book.bookmarks = bookmarks;
+    try {
+      await Knigi.db.putBook(reader.book);
+      readerNote("Закладка сохранена.");
+    } catch {
+      readerNote("Не удалось сохранить закладку.");
+    }
+    paintDogEar();
+    if (reader.panel === "bookmarks") paintSheet();
+  }
+
+  async function deleteBookmark(id) {
+    const reader = state.reader;
+    if (!reader) return;
+    reader.book.bookmarks = (reader.book.bookmarks || []).filter((item) => item.id !== id);
+    try {
+      await Knigi.db.putBook(reader.book);
+    } catch {
+      readerNote("Не удалось удалить закладку.");
+    }
+    paintDogEar();
+    paintSheet();
   }
 
   async function openLocal(file) {
@@ -668,9 +1256,11 @@
       state.reader.book.translatedCount = state.reader.book.translatedCount;
       const scroller = $("scroller");
       const top = scroller ? scroller.scrollTop : 0;
+      const keep = currentPlace();
       paintChapter(false);
       paintJob();
-      if (scroller) scroller.scrollTop = top;
+      if (pagingMode() === "pages") revealPlace(keep, false);
+      else if (scroller) scroller.scrollTop = top;
       const themeButton = document.querySelector('[data-action="cycle-theme"]');
       if (themeButton) themeButton.textContent = themeLabel();
     }
@@ -858,11 +1448,13 @@
   }
 
   async function changeFont(delta) {
+    const keep = state.reader ? currentPlace() : null;
     const next = Math.max(16, Math.min(32, (state.settings.fontSize || 20) + delta));
     state.settings.fontSize = next;
     await saveSettings();
     const label = $("font-label");
     if (label) label.textContent = "Размер текста: " + next;
+    if (keep && $("chapter")) revealPlace(keep, false);
   }
 
   async function onClick(event) {
@@ -876,6 +1468,26 @@
     if (action === "pick") $("file-input").click();
     else if (action === "open") go("read", button.dataset.id);
     else if (action === "back") go("shelf");
+    else if (action === "toc") openSheet("toc");
+    else if (action === "bookmarks") openSheet("bookmarks");
+    else if (action === "close-sheet") closeSheet();
+    else if (action === "bookmark") await addBookmark();
+    else if (action === "dog-ear") await toggleDogEar();
+    else if (action === "dog-ear-off") await deleteBookmark(button.dataset.id);
+    else if (action === "toggle-chrome") toggleChrome();
+    else if (action === "toc-go") jumpInBook({ chapter: Number(button.dataset.index) || 0, paragraph: 0, ratio: 0 }, false);
+    else if (action === "bookmark-go") {
+      const item = (state.reader && state.reader.book.bookmarks || []).find((mark) => mark.id === button.dataset.id);
+      if (item) jumpInBook(item, false);
+    } else if (action === "bookmark-del") await deleteBookmark(button.dataset.id);
+    else if (action === "return-place") {
+      if (state.reader && state.reader.anchor) {
+        jumpInBook(state.reader.anchor, true);
+        setTimeout(() => {
+          remember(true).catch(() => {});
+        }, 250);
+      }
+    }
     else if (action === "delete") await onDelete(button);
     else if (action === "source") {
       const typed = $("q");
@@ -894,7 +1506,9 @@
           item.classList.toggle("on", on);
           item.setAttribute("aria-pressed", String(on));
         });
+        const keep = currentPlace();
         paintChapter(false);
+        revealPlace(keep, false);
       }
       await saveSettings();
     } else if (action === "cycle-theme") {
@@ -905,8 +1519,9 @@
       await saveSettings();
       const theme = $("set-theme");
       if (theme) theme.value = state.settings.theme;
-    } else if (action === "prev" || action === "next") {
-      await stepChapter(action === "next" ? 1 : -1);
+    }     else if (action === "prev" || action === "next") {
+      if (pagingMode() === "pages") turnPage(action === "next" ? 1 : -1);
+      else await stepChapter(action === "next" ? 1 : -1);
     } else if (action === "tr-chapter") await beginTranslate("chapter");
     else if (action === "re-chapter") await runJob(state.reader && state.reader.book.id, "chapter", state.reader ? state.reader.index : 0, true);
     else if (action === "tr-book") await beginTranslate("book");
@@ -927,13 +1542,13 @@
     const next = reader.index + delta;
     if (next < 0 || next >= reader.chapters.length) return;
     reader.index = next;
-    reader.book.position = { chapter: next, ratio: 0 };
-    await Knigi.db.putBook(reader.book);
     const select = $("chapter-select");
     if (select) select.value = String(next);
     paintChapter(true);
     const scroller = $("scroller");
     if (scroller) scroller.scrollTop = 0;
+    if (delta > 0) await remember(true);
+    else paintReturn();
   }
 
   async function onDelete(button) {
@@ -998,14 +1613,14 @@
     const target = event.target;
     if (target.id === "chapter-select" && state.reader) {
       state.reader.index = Number(target.value) || 0;
-      state.reader.book.position = { chapter: state.reader.index, ratio: 0 };
-      Knigi.db.putBook(state.reader.book).catch(() => {});
       paintChapter(true);
       const scroller = $("scroller");
       if (scroller) scroller.scrollTop = 0;
+      paintReturn();
       return;
     }
     if (target.id === "set-target") state.settings.target = target.value;
+    else if (target.id === "set-paging") state.settings.paging = target.value === "scroll" ? "scroll" : "pages";
     else if (target.id === "set-theme") state.settings.theme = target.value;
     else if (target.id === "set-engine") {
       state.settings.engine = target.value;
@@ -1050,6 +1665,18 @@
     $("app").addEventListener("input", onChange);
     $("app").addEventListener("submit", onSubmit);
     $("app").addEventListener("scroll", onScroll, true);
+    $("app").addEventListener("pointerdown", onPointerDown);
+    $("app").addEventListener("pointermove", onPointerMove, { passive: false });
+    $("app").addEventListener("pointerup", onPointerUp);
+    $("app").addEventListener("pointercancel", () => {
+      gesture = null;
+    });
+    window.addEventListener("resize", () => {
+      if (!state.reader || pagingMode() !== "pages" || !$("chapter")) return;
+      clearTimeout(scrollTimer);
+      const keep = currentPlace();
+      scrollTimer = setTimeout(() => revealPlace(keep, false), 90);
+    });
     window.addEventListener("hashchange", () => {
       show().catch(() => {});
     });
@@ -1060,8 +1687,9 @@
         openLocal(file);
       }
     });
-    window.addEventListener("pagehide", () => {
-      remember();
+    window.addEventListener("pagehide", flushReading);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") flushReading();
     });
     if (window.matchMedia) {
       window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
