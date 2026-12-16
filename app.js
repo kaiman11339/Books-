@@ -329,6 +329,111 @@
     return state.settings && state.settings.paging === "scroll" ? "scroll" : "pages";
   }
 
+  const COVE_KEY = "knigi-cove";
+
+  function readCove() {
+    const base = { on: false, bright: 0.18, hue: 0.33, width: 16 };
+    try {
+      return Object.assign(base, JSON.parse(localStorage.getItem(COVE_KEY) || "null") || {});
+    } catch {
+      return base;
+    }
+  }
+
+  function coveMix(hue) {
+    const stops = [
+      { t: 0, main: [255, 132, 48], soft: [255, 186, 110] },
+      { t: 0.33, main: [255, 176, 96], soft: [255, 214, 166] },
+      { t: 0.66, main: [255, 236, 220], soft: [255, 246, 236] },
+      { t: 1, main: [168, 198, 238], soft: [210, 224, 248] },
+    ];
+    const value = Math.max(0, Math.min(1, Number(hue) || 0));
+    let index = 0;
+    while (index < stops.length - 2 && value > stops[index + 1].t) index += 1;
+    const from = stops[index];
+    const to = stops[index + 1];
+    const span = to.t - from.t || 1;
+    const t = (value - from.t) / span;
+    const mix = (a, b) => a.map((channel, i) => Math.round(channel + (b[i] - channel) * t));
+    return { main: mix(from.main, to.main), soft: mix(from.soft, to.soft) };
+  }
+
+  function applyCove(cove) {
+    const root = document.documentElement;
+    const on = !!cove.on;
+    root.dataset.cove = on ? "on" : "off";
+    const bright = Math.max(0.08, Math.min(0.4, Number(cove.bright) || 0.18));
+    const width = Math.max(4, Math.min(60, Number(cove.width) || 16));
+    const color = coveMix(cove.hue);
+    root.style.setProperty("--cove-bright", String(bright));
+    root.style.setProperty("--cove-width", width + "px");
+    root.style.setProperty("--cove-rgb", color.main.join(", "));
+    root.style.setProperty("--cove-soft", color.soft.join(", "));
+    const inset = on ? Math.max(0, width - 22) : 0;
+    root.style.setProperty("--cove-pad-x", inset + "px");
+    root.style.setProperty("--cove-pad-y", inset + "px");
+    const layer = $("cove");
+    if (layer) layer.hidden = !on;
+  }
+
+  function ensureCove() {
+    if ($("cove")) return;
+    const layer = document.createElement("div");
+    layer.id = "cove";
+    layer.className = "cove";
+    layer.hidden = true;
+    layer.setAttribute("aria-hidden", "true");
+    document.body.appendChild(layer);
+  }
+
+  function setCove(patch, rebuild) {
+    const next = Object.assign(readCove(), patch);
+    localStorage.setItem(COVE_KEY, JSON.stringify(next));
+    applyCove(next);
+    if (rebuild && state.reader && state.reader.panel === "settings") paintSheet();
+    if (state.reader && $("chapter")) revealPlace(currentPlace(), false);
+  }
+
+  function covePreset(name) {
+    if (name === "candle") return { on: true, hue: 0.04, bright: 0.16, width: 12 };
+    if (name === "moon") return { on: true, hue: 1, bright: 0.18, width: 16 };
+    return { on: true, hue: 0.33, bright: 0.18, width: 16 };
+  }
+
+  function coveControls() {
+    const cove = readCove();
+    const on = (name) => {
+      const preset = covePreset(name);
+      return Math.abs((cove.hue || 0) - preset.hue) < 0.04 ? " on" : "";
+    };
+    return (
+      '<section class="card cove-card"><h2>Ночная подсветка</h2>' +
+      '<label class="check"><input id="cove-on" type="checkbox"' +
+      (cove.on ? " checked" : "") +
+      "> <span>Включить</span></label>" +
+      '<label class="field"><span>Яркость</span><input id="cove-bright" type="range" min="0.08" max="0.4" step="0.01" value="' +
+      cove.bright +
+      '"></label>' +
+      '<label class="field"><span>Цвет света</span><input id="cove-hue" type="range" min="0" max="1" step="0.01" value="' +
+      cove.hue +
+      '"></label>' +
+      '<div class="seg">' +
+      '<button type="button" class="seg-btn' +
+      on("warm") +
+      '" data-cove="warm">Тёплый</button>' +
+      '<button type="button" class="seg-btn' +
+      on("candle") +
+      '" data-cove="candle">Свеча</button>' +
+      '<button type="button" class="seg-btn' +
+      on("moon") +
+      '" data-cove="moon">Лунный</button>' +
+      "</div>" +
+      '<label class="field"><span>Ширина свечения</span><input id="cove-width" type="range" min="4" max="60" step="1" value="' +
+      cove.width +
+      '"></label></section>'
+    );
+  }
+
   function paintReader() {
     const reader = state.reader;
     if (!reader) return;
@@ -1167,6 +1272,7 @@
       if (title) title.textContent = "Вид";
       const settings = state.settings;
       body.innerHTML =
+        coveControls() +
         '<div class="row"><button type="button" class="btn" data-action="font" data-delta="-2" aria-label="Мельче">А−</button><button type="button" class="btn" data-action="font" data-delta="2" aria-label="Крупнее">А+</button></div>' +
         '<p class="hint" id="font-label">Размер текста: ' +
         (settings.fontSize || 20) +
@@ -1678,7 +1784,7 @@
   }
 
   async function onClick(event) {
-    const button = event.target.closest("[data-action], [data-go]");
+    const button = event.target.closest("[data-action], [data-go], [data-cove]");
     if (!button) return;
     if (button.dataset.go) {
       go(button.dataset.go);
@@ -1696,6 +1802,7 @@
     else if (action === "dog-ear-off") await deleteBookmark(button.dataset.id);
     else if (action === "toggle-chrome") toggleChrome();
     else if (action === "read-settings") openSheet("settings");
+    else if (button.dataset.cove) setCove(covePreset(button.dataset.cove), true);
     else if (action === "toc-go") jumpInBook({ chapter: Number(button.dataset.index) || 0, paragraph: 0, ratio: 0 }, false);
     else if (action === "bookmark-go") {
       const item = (state.reader && state.reader.book.bookmarks || []).find((mark) => mark.id === button.dataset.id);
@@ -1850,6 +1957,14 @@
       const engine = Knigi.translate.engineOf(state.settings);
       if (engine === "gemini") state.settings.geminiKey = target.value.trim();
       else if (engine === "openrouter") state.settings.openrouterKey = target.value.trim();
+    } else if (target.id === "cove-on" || target.id === "cove-bright" || target.id === "cove-hue" || target.id === "cove-width") {
+      const patch = {};
+      if (target.id === "cove-on") patch.on = target.checked;
+      if (target.id === "cove-bright") patch.bright = Number(target.value);
+      if (target.id === "cove-hue") patch.hue = Number(target.value);
+      if (target.id === "cove-width") patch.width = Number(target.value);
+      setCove(patch, false);
+      return;
     } else return;
     saveSettings();
   }
@@ -1868,6 +1983,8 @@
       state.settings = Object.assign({}, Knigi.db.DEFAULT_SETTINGS);
     }
     applySettings();
+    ensureCove();
+    applyCove(readCove());
     try {
       const jobs = await Knigi.db.listJobs();
       for (const job of jobs) {
