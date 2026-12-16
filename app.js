@@ -332,7 +332,7 @@
   const COVE_KEY = "knigi-cove";
 
   function readCove() {
-    const base = { on: false, bright: 0.55, hue: 0.33, width: 80 };
+    const base = { on: false, bright: 0.18, hue: 0.33, width: 16 };
     try {
       return Object.assign(base, JSON.parse(localStorage.getItem(COVE_KEY) || "null") || {});
     } catch {
@@ -362,15 +362,16 @@
     const root = document.documentElement;
     const on = !!cove.on;
     root.dataset.cove = on ? "on" : "off";
-    const bright = Math.max(0.15, Math.min(1, Number(cove.bright) || 0.55));
-    const width = Math.max(40, Math.min(150, Number(cove.width) || 80));
+    const bright = Math.max(0.08, Math.min(0.4, Number(cove.bright) || 0.18));
+    const width = Math.max(4, Math.min(60, Number(cove.width) || 16));
     const color = coveMix(cove.hue);
     root.style.setProperty("--cove-bright", String(bright));
     root.style.setProperty("--cove-width", width + "px");
     root.style.setProperty("--cove-rgb", color.main.join(", "));
     root.style.setProperty("--cove-soft", color.soft.join(", "));
-    root.style.setProperty("--cove-pad-x", on ? Math.round(width * 0.42) + "px" : "0px");
-    root.style.setProperty("--cove-pad-y", on ? Math.min(32, Math.round(width * 0.18)) + "px" : "0px");
+    const inset = on ? Math.max(0, width - 22) : 0;
+    root.style.setProperty("--cove-pad-x", inset + "px");
+    root.style.setProperty("--cove-pad-y", inset + "px");
     const layer = $("cove");
     if (layer) layer.hidden = !on;
   }
@@ -394,9 +395,9 @@
   }
 
   function covePreset(name) {
-    if (name === "candle") return { on: true, hue: 0.04, bright: 0.46, width: 64 };
-    if (name === "moon") return { on: true, hue: 1, bright: 0.5, width: 90 };
-    return { on: true, hue: 0.33, bright: 0.55, width: 80 };
+    if (name === "candle") return { on: true, hue: 0.04, bright: 0.16, width: 12 };
+    if (name === "moon") return { on: true, hue: 1, bright: 0.18, width: 16 };
+    return { on: true, hue: 0.33, bright: 0.18, width: 16 };
   }
 
   function coveControls() {
@@ -410,7 +411,7 @@
       '<label class="check"><input id="cove-on" type="checkbox"' +
       (cove.on ? " checked" : "") +
       "> <span>Включить</span></label>" +
-      '<label class="field"><span>Яркость</span><input id="cove-bright" type="range" min="0.15" max="1" step="0.01" value="' +
+      '<label class="field"><span>Яркость</span><input id="cove-bright" type="range" min="0.08" max="0.4" step="0.01" value="' +
       cove.bright +
       '"></label>' +
       '<label class="field"><span>Цвет света</span><input id="cove-hue" type="range" min="0" max="1" step="0.01" value="' +
@@ -427,7 +428,7 @@
       on("moon") +
       '" data-cove="moon">Лунный</button>' +
       "</div>" +
-      '<label class="field"><span>Ширина свечения</span><input id="cove-width" type="range" min="40" max="150" step="1" value="' +
+      '<label class="field"><span>Ширина свечения</span><input id="cove-width" type="range" min="4" max="60" step="1" value="' +
       cove.width +
       '"></label></section>'
     );

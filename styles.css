@@ -723,31 +723,38 @@ html:not([data-theme="light"]) .read-chrome .read-dock {
   inset: 0;
   z-index: 6;
   pointer-events: none;
-  box-shadow:
-    inset 0 0 0 1px rgba(var(--cove-rgb), calc(var(--cove-bright) * 0.9)),
-    inset 0 0 10px 1px rgba(var(--cove-rgb), calc(var(--cove-bright) * 0.75)),
-    inset 0 0 var(--cove-width) rgba(var(--cove-rgb), calc(var(--cove-bright) * 0.42)),
-    inset 0 0 calc(var(--cove-width) * 2.15) rgba(var(--cove-soft), calc(var(--cove-bright) * 0.18));
+  box-shadow: inset 0 0 0 1px rgba(var(--cove-rgb), calc(var(--cove-bright) * 0.55));
   background:
-    radial-gradient(ellipse at center, rgba(var(--cove-rgb), calc(var(--cove-bright) * 0.7)) 0%, transparent 70%),
-    radial-gradient(ellipse at center, rgba(var(--cove-rgb), calc(var(--cove-bright) * 0.7)) 0%, transparent 70%),
-    radial-gradient(ellipse at center, rgba(var(--cove-rgb), calc(var(--cove-bright) * 0.62)) 0%, transparent 70%),
-    radial-gradient(ellipse at center, rgba(var(--cove-rgb), calc(var(--cove-bright) * 0.62)) 0%, transparent 70%),
-    linear-gradient(to bottom, rgba(var(--cove-rgb), calc(var(--cove-bright) * 0.55)), transparent),
-    linear-gradient(to top, rgba(var(--cove-rgb), calc(var(--cove-bright) * 0.45)), transparent),
-    linear-gradient(to right, rgba(var(--cove-rgb), calc(var(--cove-bright) * 0.4)), transparent),
-    linear-gradient(to left, rgba(var(--cove-rgb), calc(var(--cove-bright) * 0.4)), transparent),
-    radial-gradient(ellipse at center, rgba(var(--cove-soft), calc(var(--cove-bright) * 0.28)) 0%, transparent 72%),
-    radial-gradient(ellipse at center, rgba(var(--cove-soft), calc(var(--cove-bright) * 0.22)) 0%, transparent 72%);
+    linear-gradient(to bottom, rgba(var(--cove-rgb), calc(var(--cove-bright) * 0.8)), rgba(var(--cove-rgb), calc(var(--cove-bright) * 0.22)) 42%, transparent 100%),
+    linear-gradient(to top, rgba(var(--cove-rgb), calc(var(--cove-bright) * 0.65)), rgba(var(--cove-rgb), calc(var(--cove-bright) * 0.16)) 42%, transparent 100%),
+    linear-gradient(to right, rgba(var(--cove-rgb), calc(var(--cove-bright) * 0.55)), rgba(var(--cove-rgb), calc(var(--cove-bright) * 0.14)) 42%, transparent 100%),
+    linear-gradient(to left, rgba(var(--cove-rgb), calc(var(--cove-bright) * 0.55)), rgba(var(--cove-rgb), calc(var(--cove-bright) * 0.14)) 42%, transparent 100%);
   background-repeat: no-repeat;
   background-size:
-    58% 34%, 58% 34%, 58% 32%, 58% 32%,
-    100% var(--cove-width), 100% var(--cove-width), var(--cove-width) 100%, var(--cove-width) 100%,
-    86% 24%, 86% 22%;
-  background-position:
-    left top, right top, left bottom, right bottom,
-    top, bottom, left, right,
-    center top, center bottom;
+    100% var(--cove-width),
+    100% var(--cove-width),
+    var(--cove-width) 100%,
+    var(--cove-width) 100%;
+  background-position: top, bottom, left, right;
+}
+
+.cove::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(to bottom, rgba(var(--cove-soft), calc(var(--cove-bright) * 0.2)), transparent 100%),
+    linear-gradient(to top, rgba(var(--cove-soft), calc(var(--cove-bright) * 0.14)), transparent 100%),
+    linear-gradient(to right, rgba(var(--cove-soft), calc(var(--cove-bright) * 0.12)), transparent 100%),
+    linear-gradient(to left, rgba(var(--cove-soft), calc(var(--cove-bright) * 0.12)), transparent 100%);
+  background-repeat: no-repeat;
+  background-size:
+    100% calc(var(--cove-width) + 8px),
+    100% calc(var(--cove-width) + 8px),
+    calc(var(--cove-width) + 8px) 100%,
+    calc(var(--cove-width) + 8px) 100%;
+  background-position: top, bottom, left, right;
 }
 
 .sheet {
