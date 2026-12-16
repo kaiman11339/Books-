@@ -57,6 +57,7 @@
     theme: "auto",
     fontSize: 20,
     view: "original",
+    paging: "pages",
     engine: "free",
     geminiKey: "",
     openrouterKey: "",
