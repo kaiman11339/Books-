@@ -1,4 +1,4 @@
-const CACHE = "knigi-v6";
+const CACHE = "knigi-v7";
 const ROOT = "/Books-/";
 const ASSETS = [
   ROOT,
