@@ -288,6 +288,7 @@ input[type="search"], input[type="text"], input[type="url"], input[type="passwor
 }
 
 .reader {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100vh;
@@ -318,6 +319,20 @@ input[type="search"], input[type="text"], input[type="url"], input[type="passwor
 }
 
 .read-tools { padding-bottom: 4px; }
+
+.read-actions {
+  display: flex;
+  gap: 8px;
+  margin: 4px 0 8px;
+}
+
+.read-actions .btn {
+  flex: 1 1 0;
+  min-height: 52px;
+  padding: 10px 8px;
+  font-size: 0.95rem;
+  line-height: 1.2;
+}
 
 .read-scroll {
   flex: 1 1 auto;
@@ -360,6 +375,129 @@ input[type="search"], input[type="text"], input[type="url"], input[type="passwor
   gap: 8px;
   padding-top: 8px;
   padding-bottom: calc(8px + var(--safe-b));
+}
+
+.return-place {
+  margin: 0 16px 8px;
+  min-height: 52px;
+  flex: 0 0 auto;
+}
+
+.stop-mark {
+  font-family: var(--font);
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--on-ink);
+  background: var(--ink);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin: 8px 0 12px;
+  transition: opacity 0.6s ease;
+}
+
+.stop-mark.out { opacity: 0; }
+
+.stop-paragraph {
+  background: var(--fill);
+  border-radius: 10px;
+  box-shadow: inset 4px 0 0 var(--ink);
+  padding: 4px 8px;
+}
+
+.sheet {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  padding-top: var(--safe-t);
+}
+
+.sheet-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.sheet-bar h2 {
+  flex: 1 1 auto;
+  margin: 0;
+  font-size: 1.35rem;
+}
+
+.sheet-bar .btn { flex: 0 0 auto; min-height: 52px; min-width: 112px; }
+
+.sheet-body {
+  flex: 1 1 auto;
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 12px 16px calc(16px + var(--safe-b));
+}
+
+.progress-line {
+  margin: 0 0 8px;
+  font-weight: 700;
+  font-size: 1.05rem;
+}
+
+.sheet-track { margin: 0 0 14px; }
+
+.sheet-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 56px;
+  margin: 0 0 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-card);
+  text-align: left;
+  font-weight: 600;
+  font-size: 1.05rem;
+  line-height: 1.3;
+}
+
+.sheet-row.on {
+  border-color: var(--ink);
+  box-shadow: inset 4px 0 0 var(--ink);
+}
+
+.sheet-row .hint {
+  display: block;
+  margin-top: 4px;
+  font-weight: 400;
+}
+
+.sheet-now {
+  flex: 0 0 auto;
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.sheet-card {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  margin: 0 0 10px;
+}
+
+.sheet-card .sheet-row {
+  flex: 1 1 auto;
+  margin: 0;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.sheet-card .btn-danger {
+  min-width: 96px;
+  min-height: 56px;
 }
 
 #jobbar {
