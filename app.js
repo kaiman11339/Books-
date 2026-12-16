@@ -361,7 +361,7 @@
   function applyCove(cove) {
     const root = document.documentElement;
     const on = !!cove.on;
-    root.dataset.cove = on ? "on" : "off";
+    root.dataset.coveState = on ? "on" : "off";
     const bright = Math.max(0.08, Math.min(0.4, Number(cove.bright) || 0.18));
     const width = Math.max(4, Math.min(60, Number(cove.width) || 16));
     const color = coveMix(cove.hue);
@@ -387,11 +387,51 @@
   }
 
   function setCove(patch, rebuild) {
-    const next = Object.assign(readCove(), patch);
-    localStorage.setItem(COVE_KEY, JSON.stringify(next));
+    const prev = readCove();
+    const next = Object.assign({}, prev, patch);
+    const prevInset = prev.on ? Math.max(0, Number(prev.width) - 22) : 0;
+    const nextInset = next.on ? Math.max(0, Number(next.width) - 22) : 0;
     applyCove(next);
+    try {
+      localStorage.setItem(COVE_KEY, JSON.stringify(next));
+    } catch {
+      /* the switch still changes the light for this visit */
+    }
     if (rebuild && state.reader && state.reader.panel === "settings") paintSheet();
-    if (state.reader && $("chapter")) revealPlace(currentPlace(), false);
+    if (prevInset !== nextInset && state.reader && $("chapter")) revealPlace(currentPlace(), false);
+  }
+
+  let coveToggleAt = 0;
+  let coveFromTouch = false;
+
+  function coveSwitchTarget(target) {
+    if (!target || !target.closest) return false;
+    if (target.id === "cove-on") return true;
+    const label = target.closest("label.check");
+    return !!(label && label.contains($("cove-on")));
+  }
+
+  function toggleCoveSwitch(event) {
+    if (!coveSwitchTarget(event.target)) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    const input = $("cove-on");
+    if (!input) return true;
+    if (event.type !== "touchend" && coveFromTouch) {
+      coveFromTouch = false;
+      input.checked = !!readCove().on;
+      return true;
+    }
+    if (Date.now() - coveToggleAt < 450) {
+      input.checked = !!readCove().on;
+      return true;
+    }
+    if (event.type === "touchend") coveFromTouch = true;
+    coveToggleAt = Date.now();
+    const nextOn = !readCove().on;
+    setCove({ on: nextOn }, false);
+    input.checked = nextOn;
+    return true;
   }
 
   function covePreset(name) {
@@ -1802,7 +1842,9 @@
     else if (action === "dog-ear-off") await deleteBookmark(button.dataset.id);
     else if (action === "toggle-chrome") toggleChrome();
     else if (action === "read-settings") openSheet("settings");
-    else if (button.dataset.cove) setCove(covePreset(button.dataset.cove), true);
+    else if (button.dataset.cove === "warm" || button.dataset.cove === "candle" || button.dataset.cove === "moon") {
+      setCove(covePreset(button.dataset.cove), true);
+    }
     else if (action === "toc-go") jumpInBook({ chapter: Number(button.dataset.index) || 0, paragraph: 0, ratio: 0 }, false);
     else if (action === "bookmark-go") {
       const item = (state.reader && state.reader.book.bookmarks || []).find((mark) => mark.id === button.dataset.id);
@@ -1958,8 +2000,8 @@
       if (engine === "gemini") state.settings.geminiKey = target.value.trim();
       else if (engine === "openrouter") state.settings.openrouterKey = target.value.trim();
     } else if (target.id === "cove-on" || target.id === "cove-bright" || target.id === "cove-hue" || target.id === "cove-width") {
+      if (target.id === "cove-on") return;
       const patch = {};
-      if (target.id === "cove-on") patch.on = target.checked;
       if (target.id === "cove-bright") patch.bright = Number(target.value);
       if (target.id === "cove-hue") patch.hue = Number(target.value);
       if (target.id === "cove-width") patch.width = Number(target.value);
@@ -1996,7 +2038,11 @@
     } catch {
       /* jobs are optional until the first translation */
     }
+    $("app").addEventListener("touchend", (event) => {
+      toggleCoveSwitch(event);
+    }, { passive: false });
     $("app").addEventListener("click", (event) => {
+      if (toggleCoveSwitch(event)) return;
       onClick(event).catch(() => {});
     });
     $("app").addEventListener("change", onChange);
