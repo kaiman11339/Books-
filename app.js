@@ -1,0 +1,1078 @@
+(() => {
+  "use strict";
+
+  const Knigi = (window.Knigi = window.Knigi || {});
+  const $ = (id) => document.getElementById(id);
+
+  const state = {
+    settings: null,
+    results: [],
+    next: "",
+    searchNote: "",
+    searchError: "",
+    searching: false,
+    query: "",
+    source: "all",
+    lang: "",
+    running: false,
+    pause: false,
+    job: null,
+    reader: null,
+    forceKey: "",
+    renderToken: 0,
+    covers: new Map(),
+  };
+
+  function esc(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function route() {
+    const raw = (location.hash || "#/").replace(/^#/, "");
+    if (raw.startsWith("/read/")) return { name: "read", id: decodeURIComponent(raw.slice("/read/".length)) };
+    if (raw.startsWith("/search")) return { name: "search" };
+    if (raw.startsWith("/settings")) return { name: "settings" };
+    return { name: "shelf" };
+  }
+
+  function go(name, id) {
+    if (name === "read") location.hash = "#/read/" + encodeURIComponent(id);
+    else if (name === "search") location.hash = "#/search";
+    else if (name === "settings") location.hash = "#/settings";
+    else location.hash = "#/";
+  }
+
+  function themeDark(settings) {
+    if (settings.theme === "dark") return true;
+    if (settings.theme === "light") return false;
+    return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+  }
+
+  function applySettings() {
+    const settings = state.settings;
+    document.documentElement.dataset.theme = settings.theme || "auto";
+    document.documentElement.style.setProperty("--read-size", (settings.fontSize || 20) + "px");
+    const color = $("theme-color");
+    if (color) color.setAttribute("content", themeDark(settings) ? "#111111" : "#F6F5F2");
+  }
+
+  async function saveSettings() {
+    applySettings();
+    try {
+      await Knigi.db.putSettings(state.settings);
+    } catch {
+      /* the controls still work for this visit */
+    }
+  }
+
+  function coverSrc(id, cover) {
+    if (!cover) return "";
+    if (typeof cover === "string") return cover;
+    if (state.covers.has(id)) return state.covers.get(id);
+    const url = URL.createObjectURL(cover);
+    state.covers.set(id, url);
+    return url;
+  }
+
+  function failText(error) {
+    const code = error && (error.message || error.name);
+    if (code === "big") return "Файл слишком большой для этого телефона.";
+    if (code === "empty") return "В файле не нашлось текста.";
+    if (code === "nofile" || code === "se" || code === "restricted") {
+      return "Не удалось забрать файл в библиотеку. Откройте страницу книги, сохраните её и выберите «Открыть файл».";
+    }
+    if (code === "AbortError") return "Сайт не ответил. Проверьте интернет.";
+    if (error && error.status === 404) return "Файл не найден.";
+    return "Не получилось. Проверьте интернет и попробуйте ещё раз.";
+  }
+
+  function translateFail(error) {
+    if (error && error.paused) return "";
+    if (error && error.hard) return "Движок не принял запрос. Проверьте ключ в разделе «Ещё». Готовое сохранено.";
+    if (error && (error.quota || error.message === "quota")) {
+      return "Бесплатный запасной перевод на сегодня закончился. Готовое уже на телефоне — продолжите позже.";
+    }
+    return "Перевод остановился. Готовое сохранено, можно продолжить.";
+  }
+
+  function shell() {
+    $("app").innerHTML =
+      '<header class="top" id="top"><h1>Книги</h1><p class="lede" id="lede">Бесплатные книги на этом телефоне: найти, читать, перевести.</p></header>' +
+      '<main id="main"></main>' +
+      '<nav class="nav" id="nav">' +
+      '<button type="button" data-go="shelf">Полка</button>' +
+      '<button type="button" data-go="search">Найти</button>' +
+      '<button type="button" data-go="settings">Ещё</button>' +
+      "</nav>";
+  }
+
+  function paintNav(name) {
+    const nav = $("nav");
+    const reading = route().name === "read";
+    nav.hidden = reading;
+    document.body.classList.toggle("in-reader", reading);
+    [...nav.querySelectorAll("button")].forEach((button) => {
+      const on = button.dataset.go === name;
+      button.classList.toggle("on", on);
+      button.setAttribute("aria-pressed", String(on));
+    });
+  }
+
+  async function show() {
+    const where = route();
+    const top = $("top");
+    top.hidden = where.name === "read";
+    paintNav(where.name);
+    if (where.name === "shelf") await renderShelf();
+    else if (where.name === "search") renderSearch();
+    else if (where.name === "settings") renderSettings();
+    else await renderReader(where.id);
+  }
+
+  async function renderShelf() {
+    const main = $("main");
+    let books = [];
+    try {
+      books = await Knigi.db.listBooks();
+    } catch {
+      main.innerHTML = '<p class="error">Этот браузер не сохраняет книги. Откройте страницу в Safari.</p>';
+      return;
+    }
+    const cards = books
+      .map((book) => {
+        const src = coverSrc(book.id, book.cover);
+        const bits = [];
+        if (book.author) bits.push(book.author);
+        if (book.language) bits.push(Knigi.translate.langName(book.language).toLowerCase());
+        if (book.chapterCount) bits.push("глава " + (((book.position && book.position.chapter) || 0) + 1) + " из " + book.chapterCount);
+        if (book.translatedCount) bits.push("перевод " + book.translatedCount + " из " + book.chapterCount);
+        return (
+          '<article class="book">' +
+          (src ? '<img class="cover" alt="" src="' + esc(src) + '" onerror="this.hidden=true">' : '<div class="cover cover-empty" aria-hidden="true">' + esc((book.title || "?").slice(0, 1)) + "</div>") +
+          '<div class="book-main"><button type="button" class="book-open" data-action="open" data-id="' +
+          esc(book.id) +
+          '"><span class="book-title">' +
+          esc(book.title) +
+          '</span><span class="hint">' +
+          esc(bits.join(" · ")) +
+          "</span></button>" +
+          '<div class="book-tools"><span class="hint">' +
+          esc(book.sourceLabel || "Файл") +
+          '</span><button type="button" class="btn btn-danger" data-action="delete" data-id="' +
+          esc(book.id) +
+          '">Удалить</button></div></div></article>'
+        );
+      })
+      .join("");
+    main.innerHTML =
+      '<div class="row"><button type="button" class="btn btn-primary" data-action="pick">Открыть файл</button></div>' +
+      '<input id="file-input" type="file" hidden accept=".epub,.pdf,.txt,.text,.fb2,.zip,.docx,.html,.htm,application/epub+zip,application/pdf,text/plain,text/html">' +
+      '<p class="hint">EPUB, PDF, TXT, FB2, DOCX и HTML. Файл остаётся на телефоне.</p>' +
+      '<p id="file-error" class="error" hidden></p>' +
+      (books.length ? '<div class="shelf">' + cards + "</div>" : '<p class="empty">Полка пустая. Найдите бесплатную книгу или откройте свой файл.</p>') +
+      '<p class="hint">Значок на экран Домой: Safari → Поделиться → На экран «Домой».</p>';
+  }
+
+  function renderSearch() {
+    const langs = ['<option value="">Любой</option>']
+      .concat(Knigi.translate.LANGS.map((item) => '<option value="' + item[0] + '">' + esc(item[1]) + "</option>"))
+      .join("");
+    $("main").innerHTML =
+      '<form id="search-form">' +
+      '<label class="field"><span>Название или автор</span><input id="q" type="search" enterkeyhint="search" value="' +
+      esc(state.query) +
+      '" placeholder="Например: Остин"></label>' +
+      '<label class="field"><span>Язык книги</span><select id="search-lang">' +
+      langs +
+      "</select></label>" +
+      '<div class="seg" role="tablist" aria-label="Источник">' +
+      seg("all", "Все") +
+      seg("gutenberg", "Gutenberg") +
+      seg("standardebooks", "Standard") +
+      seg("openlibrary", "Open Library") +
+      "</div>" +
+      '<button type="submit" class="btn btn-primary" id="search-go">Найти</button>' +
+      '<p id="search-note" class="hint"></p>' +
+      '<div id="results"></div></form>';
+    $("search-lang").value = state.lang;
+    paintResults();
+  }
+
+  function seg(id, label) {
+    const on = state.source === id ? " on" : "";
+    return '<button type="button" class="seg-btn' + on + '" data-action="source" data-source="' + id + '" aria-pressed="' + (state.source === id) + '">' + label + "</button>";
+  }
+
+  function paintResults() {
+    const note = $("search-note");
+    const box = $("results");
+    if (!note || !box) return;
+    const lines = [];
+    if (state.searching) lines.push("Ищу…");
+    if (state.searchNote) lines.push(state.searchNote);
+    if (state.searchError) lines.push(state.searchError);
+    note.textContent = lines.join(" ");
+    if (!state.results.length) {
+      box.innerHTML = state.searching ? "" : state.query ? '<p class="empty">Ничего не нашлось.</p>' : "";
+      return;
+    }
+    box.innerHTML = state.results
+      .map((card, index) => {
+        const src = card.coverUrl
+          ? '<img class="cover" alt="" src="' + esc(card.coverUrl) + '" onerror="this.hidden=true">'
+          : '<div class="cover cover-empty" aria-hidden="true">' + esc((card.title || "?").slice(0, 1)) + "</div>";
+        const meta = [card.author, card.language ? Knigi.translate.langName(card.language).toLowerCase() : "", (card.formats || []).join(", ")]
+          .filter(Boolean)
+          .join(" · ");
+        return (
+          '<article class="book">' +
+          src +
+          '<div class="book-main"><h2 class="book-title">' +
+          esc(card.title) +
+          '</h2><p class="hint">' +
+          esc(meta) +
+          '</p><p class="hint">' +
+          esc(card.sourceLabel) +
+          (card.pgId ? " · № " + esc(card.pgId) : "") +
+          '</p><div class="row"><button type="button" class="btn btn-primary" data-action="download" data-index="' +
+          index +
+          '">В библиотеку</button><a class="btn" href="' +
+          esc(card.pageUrl) +
+          '" target="_blank" rel="noopener">На сайте</a></div><p id="err-' +
+          index +
+          '" class="error" hidden></p></div></article>'
+        );
+      })
+      .join("") +
+      (state.next ? '<button type="button" class="btn" data-action="more">Ещё</button>' : "");
+  }
+
+  function renderSettings() {
+    const settings = state.settings;
+    const langs = Knigi.translate.LANGS.map((item) => '<option value="' + item[0] + '">' + esc(item[1]) + "</option>").join("");
+    $("main").innerHTML =
+      '<section class="card"><h2>Чтение</h2>' +
+      '<label class="field"><span>Переводить на</span><select id="set-target">' +
+      langs +
+      "</select></label>" +
+      '<label class="field"><span>Тема</span><select id="set-theme"><option value="auto">Как в системе</option><option value="light">Светлая</option><option value="dark">Тёмная</option></select></label>' +
+      '<div class="row"><button type="button" class="btn" data-action="font" data-delta="-2">А−</button><button type="button" class="btn" data-action="font" data-delta="2">А+</button></div>' +
+      '<p class="hint" id="font-label"></p></section>' +
+      '<section class="card"><h2>Перевод</h2>' +
+      '<label class="field"><span>Движок</span><select id="set-engine">' +
+      Knigi.translate.ENGINES.map((item) => '<option value="' + item[0] + '">' + esc(item[1]) + "</option>").join("") +
+      '</select></label>' +
+      '<p id="engine-help" class="hint"></p>' +
+      '<label class="field" id="key-field"><span>Ключ</span><input id="set-key" type="password" autocomplete="off"></label></section>' +
+      '<section class="card"><h2>Откуда книги</h2>' +
+      "<p>Только свободные источники: Project Gutenberg, Standard Ebooks и публичные книги Open Library / Internet Archive. Свой файл никуда не отправляется, пока вы сами не нажмёте перевод — тогда уходят короткие куски текста.</p></section>";
+    $("set-target").value = settings.target;
+    $("set-theme").value = settings.theme;
+    $("set-engine").value = Knigi.translate.engineOf(settings);
+    paintEngineFields();
+    $("font-label").textContent = "Размер текста: " + settings.fontSize;
+  }
+
+  function paintEngineFields() {
+    const engine = Knigi.translate.engineOf(state.settings);
+    const help = $("engine-help");
+    const field = $("key-field");
+    const input = $("set-key");
+    if (help) help.textContent = Knigi.translate.engineHelp(engine);
+    const needsKey = engine === "gemini" || engine === "openrouter";
+    if (field) field.hidden = !needsKey;
+    if (input && needsKey) input.value = engine === "gemini" ? state.settings.geminiKey || "" : state.settings.openrouterKey || "";
+  }
+
+  async function renderReader(id) {
+    const token = ++state.renderToken;
+    const main = $("main");
+    main.innerHTML = '<p class="hint">Открываю…</p>';
+    const book = await Knigi.db.getBook(id);
+    if (token !== state.renderToken) return;
+    if (!book) {
+      go("shelf");
+      return;
+    }
+    const chapters = await Knigi.db.chaptersOf(id);
+    if (token !== state.renderToken) return;
+    const index = Math.min(book.position && book.position.chapter ? book.position.chapter : 0, Math.max(0, chapters.length - 1));
+    state.reader = { book, chapters, index };
+    state.job = await Knigi.db.getJob(id);
+    paintReader();
+  }
+
+  function themeLabel() {
+    if (state.settings.theme === "dark") return "Тема: тёмная";
+    if (state.settings.theme === "light") return "Тема: светлая";
+    return "Тема: авто";
+  }
+
+  function paintReader() {
+    const reader = state.reader;
+    if (!reader) return;
+    const book = reader.book;
+    const options = reader.chapters
+      .map((chapter, index) => '<option value="' + index + '">' + esc(chapter.title || "Глава " + (index + 1)) + "</option>")
+      .join("");
+    $("main").innerHTML =
+      '<div class="reader"><div class="read-bar"><button type="button" class="btn" data-action="back">Полка</button><div class="read-title">' +
+      esc(book.title) +
+      '</div><button type="button" class="btn icon-btn" data-action="font" data-delta="-2" aria-label="Мельче">А−</button><button type="button" class="btn icon-btn" data-action="font" data-delta="2" aria-label="Крупнее">А+</button></div>' +
+      '<div class="read-tools"><div class="seg">' +
+      viewBtn("original", "Оригинал") +
+      viewBtn("translation", "Перевод") +
+      viewBtn("both", "Оба") +
+      '</div><button type="button" class="btn" data-action="cycle-theme">' +
+      esc(themeLabel()) +
+      '</button><label class="field"><span>Глава</span><select id="chapter-select">' +
+      options +
+      "</select></label></div>" +
+      '<div id="scroller" class="read-scroll"><p class="hint read-meta">' +
+      esc([book.author, book.sourceLabel || "Файл", book.note].filter(Boolean).join(" · ")) +
+      '</p><article id="chapter"></article><p id="reader-note" class="hint" hidden></p>' +
+      '<p class="hint" id="engine-now"></p>' +
+      '<div class="row"><button type="button" class="btn btn-primary" data-action="tr-chapter">Перевести главу</button><button type="button" class="btn" data-action="re-chapter">Заново</button></div>' +
+      '<div class="row"><button type="button" class="btn" data-action="tr-book">Всю книгу</button></div>' +
+      '<div class="row"><button type="button" class="btn" data-action="export-txt">Скачать TXT</button><button type="button" class="btn" data-action="export-epub">Скачать EPUB</button></div>' +
+      (book.pageUrl ? '<p class="hint"><a href="' + esc(book.pageUrl) + '" target="_blank" rel="noopener">Страница источника</a></p>' : "") +
+      '</div><div id="jobbar"></div><div class="read-nav"><button type="button" class="btn" data-action="prev">Назад</button><button type="button" class="btn" data-action="next">Дальше</button></div></div>';
+    const select = $("chapter-select");
+    select.value = String(reader.index);
+    const engineNow = $("engine-now");
+    if (engineNow) engineNow.textContent = "Движок: " + Knigi.translate.engineLabel(Knigi.translate.engineOf(state.settings));
+    paintChapter(true);
+    paintJob();
+    const scroller = $("scroller");
+    const ratio = book.position && book.position.chapter === reader.index ? book.position.ratio || 0 : 0;
+    requestAnimationFrame(() => {
+      if (ratio && scroller.scrollHeight > scroller.clientHeight) {
+        scroller.scrollTop = ratio * (scroller.scrollHeight - scroller.clientHeight);
+      }
+    });
+  }
+
+  function viewBtn(id, label) {
+    const on = state.settings.view === id;
+    return '<button type="button" class="seg-btn' + (on ? " on" : "") + '" data-action="view" data-view="' + id + '" aria-pressed="' + on + '">' + label + "</button>";
+  }
+
+  function translationOf(chapter) {
+    const lang = state.settings.target;
+    return chapter.translations && chapter.translations[lang] ? chapter.translations[lang] : null;
+  }
+
+  function paintChapter(scrollReset) {
+    const reader = state.reader;
+    const box = $("chapter");
+    if (!reader || !box) return;
+    const chapter = reader.chapters[reader.index];
+    box.replaceChildren();
+    if (!chapter) {
+      box.append(Object.assign(document.createElement("p"), { className: "empty", textContent: "В книге нет текста." }));
+      return;
+    }
+    const view = state.settings.view;
+    const translated = translationOf(chapter);
+    const lang = translated ? state.settings.target : reader.book.language || "";
+    box.lang = view === "original" ? reader.book.language || "" : lang || "";
+    const title = document.createElement("h2");
+    title.textContent = chapter.title || "Глава " + (reader.index + 1);
+    box.append(title);
+    if (view === "translation" && (!translated || !translated.paragraphs || !translated.paragraphs.length)) {
+      const empty = document.createElement("p");
+      empty.className = "empty";
+      empty.textContent = "Эта глава ещё без перевода.";
+      box.append(empty);
+    } else if (view === "both") {
+      const original = chapter.paragraphs || [];
+      const other = translated && translated.paragraphs ? translated.paragraphs : [];
+      if (!translated) {
+        const wait = document.createElement("p");
+        wait.className = "hint";
+        wait.textContent = "Перевода пока нет.";
+        box.append(wait);
+      }
+      const rows = Math.max(original.length, other.length);
+      for (let i = 0; i < rows; i += 1) {
+        if (!original[i] && !other[i]) continue;
+        const pair = document.createElement("div");
+        pair.className = "both";
+        pair.append(column("Оригинал", original[i] || ""));
+        pair.append(column("Перевод", other[i] || ""));
+        box.append(pair);
+      }
+    } else {
+      const list = view === "translation" ? translated.paragraphs : chapter.paragraphs;
+      (list || []).forEach((paragraph) => {
+        const p = document.createElement("p");
+        p.textContent = paragraph;
+        box.append(p);
+      });
+    }
+    if (translated && translated.fallback && view !== "original") {
+      const machine = document.createElement("p");
+      machine.className = "hint";
+      machine.textContent = "Это запасной машинный перевод Google. Главу можно перевести заново другой моделью.";
+      box.append(machine);
+    }
+    if (translated && translated.partial && view !== "original") {
+      const note = document.createElement("p");
+      note.className = "hint";
+      note.textContent = "Глава переведена не до конца.";
+      box.append(note);
+    }
+    if (!scrollReset) {
+      /* caller keeps the scroll */
+    }
+  }
+
+  function column(label, text) {
+    const wrap = document.createElement("div");
+    const name = document.createElement("div");
+    name.className = "col-label";
+    name.textContent = label;
+    const p = document.createElement("p");
+    p.textContent = text || "";
+    wrap.append(name, p);
+    return wrap;
+  }
+
+  function paintJob() {
+    const bar = $("jobbar");
+    if (!bar) return;
+    const job = state.job;
+    const reader = state.reader;
+    if (!job || !reader || job.bookId !== reader.book.id || job.status === "idle") {
+      bar.hidden = true;
+      bar.innerHTML = "";
+      return;
+    }
+    bar.hidden = false;
+    const pct = job.total ? Math.round((job.done / job.total) * 100) : 0;
+    const who = job.engineLabel ? " · " + job.engineLabel : "";
+    const waiting = job.wait ? " Жду " + job.wait + " с." : "";
+    const label =
+      job.status === "done"
+        ? "Перевод сохранён" + who
+        : job.status === "paused"
+          ? "Пауза. Фрагмент " + job.done + " из " + job.total + who
+          : job.status === "error"
+            ? job.error || "Перевод остановился"
+            : "Фрагмент " + job.done + " из " + job.total + who + waiting;
+    const action =
+      job.status === "running"
+        ? '<button type="button" class="btn" data-action="pause">Пауза</button>'
+        : job.status === "paused" || job.status === "error"
+          ? '<button type="button" class="btn btn-primary" data-action="resume">Продолжить</button>'
+          : "";
+    bar.innerHTML =
+      '<p class="status">' +
+      esc(label) +
+      '</p><div class="track" aria-hidden="true"><div class="fill" style="width:' +
+      pct +
+      '%"></div></div>' +
+      action;
+  }
+
+  function readerNote(message) {
+    const node = $("reader-note");
+    if (!node) return;
+    node.hidden = !message;
+    node.textContent = message || "";
+  }
+
+  async function remember() {
+    const reader = state.reader;
+    const scroller = $("scroller");
+    if (!reader || !scroller) return;
+    const height = scroller.scrollHeight - scroller.clientHeight;
+    const ratio = height > 0 ? scroller.scrollTop / height : 0;
+    reader.book.position = { chapter: reader.index, ratio };
+    try {
+      await Knigi.db.putBook(reader.book);
+    } catch {
+      /* position returns on the next successful save */
+    }
+  }
+
+  let scrollTimer = 0;
+
+  function onScroll() {
+    clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(remember, 400);
+  }
+
+  async function openLocal(file) {
+    const errorNode = $("file-error");
+    if (errorNode) {
+      errorNode.hidden = true;
+      errorNode.textContent = "";
+    }
+    try {
+      const buffer = await file.arrayBuffer();
+      const slice = buffer.byteLength > 200000 ? buffer.slice(0, 200000) : buffer;
+      const digest = await crypto.subtle.digest("SHA-256", slice);
+      const hex = [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("").slice(0, 16);
+      const id = "file-" + hex + "-" + buffer.byteLength;
+      const existing = await Knigi.db.getBook(id);
+      if (existing) {
+        go("read", id);
+        return;
+      }
+      const extracted = await Knigi.extract.extractFile(new File([buffer], file.name || "book", { type: file.type || "" }));
+      await storeBook(
+        {
+          id,
+          source: "file",
+          sourceLabel: "Файл",
+          title: extracted.title,
+          author: extracted.author,
+          language: Knigi.translate.normalizeLang(extracted.language),
+          pageUrl: "",
+          coverUrl: "",
+        },
+        extracted
+      );
+    } catch (error) {
+      if (errorNode) {
+        errorNode.hidden = false;
+        errorNode.textContent = error && error.message === "empty" ? "В файле не нашлось текста." : "Не получилось прочитать файл. Подойдут EPUB, PDF, TXT, FB2, DOCX и HTML.";
+      }
+    }
+  }
+
+  async function storeBook(card, extracted) {
+    const existing = await Knigi.db.getBook(card.id);
+    if (existing) {
+      go("read", card.id);
+      return;
+    }
+    const language = Knigi.translate.normalizeLang(extracted.language) || card.language || "";
+    const book = {
+      id: card.id,
+      title: extracted.title || card.title || "Книга",
+      author: extracted.author || card.author || "",
+      language,
+      source: card.source,
+      sourceLabel: card.sourceLabel || "",
+      pageUrl: card.pageUrl || "",
+      cover: extracted.coverBlob || card.coverUrl || "",
+      format: extracted.format || (card.formats && card.formats[0]) || "",
+      note: extracted.note || "",
+      addedAt: Date.now(),
+      position: { chapter: 0, ratio: 0 },
+      chapterCount: extracted.chapters.length,
+      translatedCount: 0,
+      translatedLang: "",
+    };
+    await Knigi.db.putBook(book);
+    await Knigi.db.putChapters(card.id, extracted.chapters);
+    go("read", card.id);
+  }
+
+  async function onDownload(index) {
+    const card = state.results[index];
+    if (!card) return;
+    const button = document.querySelector('[data-action="download"][data-index="' + index + '"]');
+    const err = $("err-" + index);
+    if (button) {
+      button.disabled = true;
+      button.textContent = "Скачиваю…";
+    }
+    if (err) err.hidden = true;
+    try {
+      const existing = await Knigi.db.getBook(card.id);
+      if (existing) {
+        go("read", card.id);
+        return;
+      }
+      const extracted = await Knigi.catalog.download(card, (message) => {
+        if (button) button.textContent = message;
+      });
+      await storeBook(card, extracted);
+    } catch (error) {
+      if (button) {
+        button.disabled = false;
+        button.textContent = "В библиотеку";
+      }
+      if (err) {
+        err.hidden = false;
+        err.textContent = failText(error);
+      }
+    }
+  }
+
+  function packTranslation(chapter, lang, chunkParts, max) {
+    const chunks = Knigi.translate.chunkParagraphs(chapter.paragraphs || [], max);
+    const ready = chunks.map((_, index) => chunkParts[index]).filter(Boolean);
+    const partial = ready.length !== chunks.length;
+    let aligned = !partial;
+    const flat = [];
+    chunks.forEach((chunk, index) => {
+      const parts = chunkParts[index];
+      if (!parts) {
+        aligned = false;
+        return;
+      }
+      if (parts.length !== chunk.length) aligned = false;
+      flat.push(...parts);
+    });
+    if (flat.length !== (chapter.paragraphs || []).length) aligned = false;
+    return {
+      paragraphs: aligned ? flat : ready.map((parts) => parts.join("\n\n")),
+      aligned,
+      partial,
+    };
+  }
+
+  function mergeGlossary(book, lang, names) {
+    if (!names || !Object.keys(names).length) return;
+    book.glossaries = book.glossaries || {};
+    const current = Object.assign({}, book.glossaries[lang] || {});
+    Object.keys(names).forEach((key) => {
+      if (!current[key] && names[key]) current[key] = names[key];
+    });
+    book.glossaries[lang] = current;
+  }
+
+  async function saveTranslation(chapter, lang, chunkParts, book, max, meta) {
+    chapter.translations = chapter.translations || {};
+    const packed = packTranslation(chapter, lang, chunkParts, max);
+    packed.engine = meta && meta.engine;
+    packed.engineLabel = meta && meta.engineLabel;
+    packed.fallback = Boolean(meta && meta.fallback);
+    chapter.translations[lang] = packed;
+    await Knigi.db.putChapter(chapter);
+    const chapters = state.reader && state.reader.book.id === book.id ? state.reader.chapters : await Knigi.db.chaptersOf(book.id);
+    const count = chapters.filter((item) => {
+      const itemTranslation = item.translations && item.translations[lang];
+      return itemTranslation && itemTranslation.paragraphs && itemTranslation.paragraphs.length && !itemTranslation.partial;
+    }).length;
+    book.translatedCount = count;
+    book.translatedLang = lang;
+    await Knigi.db.putBook(book);
+  }
+
+  function refreshReader(bookId, chapter) {
+    const where = route();
+    if (where.name === "read" && state.reader && state.reader.book.id === bookId) {
+      if (chapter) {
+        const found = state.reader.chapters.findIndex((item) => item.index === chapter.index);
+        if (found >= 0) state.reader.chapters[found] = chapter;
+      }
+      state.reader.book.translatedCount = state.reader.book.translatedCount;
+      const scroller = $("scroller");
+      const top = scroller ? scroller.scrollTop : 0;
+      paintChapter(false);
+      paintJob();
+      if (scroller) scroller.scrollTop = top;
+      const themeButton = document.querySelector('[data-action="cycle-theme"]');
+      if (themeButton) themeButton.textContent = themeLabel();
+    }
+  }
+
+  async function runJob(bookId, mode, onlyIndex, redo) {
+    if (state.running) {
+      readerNote("Сначала поставьте текущий перевод на паузу.");
+      return;
+    }
+    const picked = Knigi.translate.engineOf(state.settings);
+    if (picked === "gemini" && !state.settings.geminiKey) {
+      readerNote("Для Gemini вставьте бесплатный ключ в разделе «Ещё».");
+      return;
+    }
+    if (picked === "openrouter" && !state.settings.openrouterKey) {
+      readerNote("Для OpenRouter вставьте бесплатный ключ в разделе «Ещё».");
+      return;
+    }
+    state.running = true;
+    state.pause = false;
+    const settings = state.settings;
+    const lang = settings.target;
+    const book = (state.reader && state.reader.book.id === bookId && state.reader.book) || (await Knigi.db.getBook(bookId));
+    const chapters = state.reader && state.reader.book.id === bookId ? state.reader.chapters : await Knigi.db.chaptersOf(bookId);
+    const max = Knigi.translate.chunkLimit(settings);
+    const from = mode === "chapter" ? onlyIndex : 0;
+    const to = mode === "chapter" ? onlyIndex : chapters.length - 1;
+    if (redo && mode === "chapter") {
+      await Knigi.db.deleteChapterChunks(bookId, lang, onlyIndex);
+      const chapter = chapters[onlyIndex];
+      if (chapter && chapter.translations) {
+        delete chapter.translations[lang];
+        await Knigi.db.putChapter(chapter);
+      }
+    }
+    const plan = [];
+    for (let index = from; index <= to; index += 1) {
+      const chunks = Knigi.translate.chunkParagraphs(chapters[index].paragraphs || [], max);
+      chunks.forEach((parts, chunk) => plan.push({ index, chunk, parts, totalChunks: chunks.length }));
+    }
+    const job = {
+      bookId,
+      lang,
+      status: "running",
+      done: 0,
+      total: Math.max(1, plan.length),
+      mode,
+      chapterIndex: from,
+      error: "",
+      engine: picked,
+      engineLabel: Knigi.translate.engineLabel(picked),
+      wait: 0,
+    };
+    state.job = job;
+    await Knigi.db.putJob(job);
+    paintJob();
+    let source = book.language || "auto";
+    const acc = {};
+    let context = "";
+    const meta = { engine: picked, engineLabel: job.engineLabel, fallback: false };
+    try {
+      if (!book.language) {
+        const sample = chapters.slice(0, 2).flatMap((chapter) => chapter.paragraphs || []).join("\n").slice(0, 700);
+        const detected = await Knigi.translate.detectLanguage(sample);
+        if (detected) {
+          book.language = detected;
+          source = detected;
+          await Knigi.db.putBook(book);
+        }
+      }
+      for (const step of plan) {
+        if (state.pause) {
+          job.status = "paused";
+          break;
+        }
+        job.chapterIndex = step.index;
+        job.wait = 0;
+        const key = bookId + "|" + lang + "|" + picked + "|" + step.index + "|" + step.chunk;
+        const hash = await Knigi.translate.sha(step.parts.join("\n\n"));
+        const cached = redo ? null : await Knigi.db.getChunk(key);
+        let parts;
+        if (cached && cached.hash === hash && Array.isArray(cached.paragraphs) && cached.paragraphs.length && !(cached.fallback && picked !== "google")) {
+          parts = cached.paragraphs;
+          if (cached.fallback) meta.fallback = true;
+        } else {
+          const glossary = (book.glossaries && book.glossaries[lang]) || {};
+          const result = await Knigi.translate.translateText(step.parts.join("\n\n"), source, lang, settings, {
+            context,
+            glossary,
+            paused: () => state.pause,
+            onWait: (seconds) => {
+              job.wait = seconds;
+              state.job = job;
+              paintJob();
+            },
+          });
+          if (result.detected && !book.language) {
+            book.language = result.detected;
+            source = result.detected;
+          }
+          mergeGlossary(book, lang, result.names);
+          parts = Knigi.translate.splitTranslated(result.text, step.parts.length);
+          await Knigi.db.putChunk({ key, hash, paragraphs: parts, fallback: Boolean(result.fallback) });
+          job.engine = result.engine || job.engine;
+          job.engineLabel = result.engineLabel || job.engineLabel;
+          meta.engine = job.engine;
+          meta.engineLabel = job.engineLabel;
+          if (result.fallback) meta.fallback = true;
+          await Knigi.db.putBook(book);
+        }
+        context = parts.join("\n\n").slice(-700);
+        if (!acc[step.index]) acc[step.index] = [];
+        acc[step.index][step.chunk] = parts;
+        job.done += 1;
+        job.wait = 0;
+        const chapter = chapters[step.index];
+        await saveTranslation(chapter, lang, acc[step.index], book, max, meta);
+        if (state.reader && state.reader.book.id === bookId) state.reader.book = book;
+        await Knigi.db.putJob(job);
+        state.job = job;
+        refreshReader(bookId, chapter);
+        if (state.pause) {
+          job.status = "paused";
+          break;
+        }
+      }
+      if (job.status === "running" && job.done >= plan.length) job.status = "done";
+    } catch (error) {
+      if (error && error.paused) job.status = "paused";
+      else {
+        job.status = "error";
+        job.error = translateFail(error);
+      }
+    }
+    job.wait = 0;
+    await Knigi.db.putJob(job);
+    state.job = job;
+    state.running = false;
+    refreshReader(bookId);
+  }
+
+  async function beginTranslate(mode) {
+    const reader = state.reader;
+    if (!reader) return;
+    if (state.running) {
+      readerNote("Сначала поставьте текущий перевод на паузу.");
+      return;
+    }
+    readerNote("");
+    const book = reader.book;
+    if (!book.language) {
+      const sample = reader.chapters.slice(0, 2).flatMap((chapter) => chapter.paragraphs || []).join("\n").slice(0, 700);
+      book.language = await Knigi.translate.detectLanguage(sample);
+      if (book.language) await Knigi.db.putBook(book);
+    }
+    const key = book.id + ":" + mode;
+    if (book.language && book.language === state.settings.target && state.forceKey !== key) {
+      state.forceKey = key;
+      readerNote("Похоже, книга уже на этом языке. Нажмите перевод ещё раз, если он всё равно нужен.");
+      return;
+    }
+    await runJob(book.id, mode, reader.index, false);
+  }
+
+  async function exportAs(kind) {
+    const reader = state.reader;
+    if (!reader) return;
+    const lang = state.settings.target;
+    const base = Knigi.exportBook.fileBase(reader.book.title);
+    const chapters = await Knigi.db.chaptersOf(reader.book.id);
+    try {
+      if (kind === "txt") {
+        const text = Knigi.exportBook.buildTxt(reader.book, chapters, lang);
+        await Knigi.exportBook.saveBlob(new Blob([text], { type: "text/plain;charset=utf-8" }), base + ".txt");
+      } else {
+        const blob = await Knigi.exportBook.buildEpub(reader.book, chapters, lang);
+        await Knigi.exportBook.saveBlob(blob, base + ".epub");
+      }
+      readerNote("Файл готов. На iPhone он откроется через «Поделиться» или «Файлы».");
+    } catch (error) {
+      if (error && error.name === "AbortError") return;
+      readerNote("Не удалось сохранить файл.");
+    }
+  }
+
+  async function changeFont(delta) {
+    const next = Math.max(16, Math.min(32, (state.settings.fontSize || 20) + delta));
+    state.settings.fontSize = next;
+    await saveSettings();
+    const label = $("font-label");
+    if (label) label.textContent = "Размер текста: " + next;
+  }
+
+  async function onClick(event) {
+    const button = event.target.closest("[data-action], [data-go]");
+    if (!button) return;
+    if (button.dataset.go) {
+      go(button.dataset.go);
+      return;
+    }
+    const action = button.dataset.action;
+    if (action === "pick") $("file-input").click();
+    else if (action === "open") go("read", button.dataset.id);
+    else if (action === "back") go("shelf");
+    else if (action === "delete") await onDelete(button);
+    else if (action === "source") {
+      const typed = $("q");
+      if (typed) state.query = typed.value;
+      if ($("search-lang")) state.lang = $("search-lang").value;
+      state.source = button.dataset.source;
+      renderSearch();
+    } else if (action === "download") await onDownload(Number(button.dataset.index));
+    else if (action === "more") await runSearch(true);
+    else if (action === "font") await changeFont(Number(button.dataset.delta) || 0);
+    else if (action === "view") {
+      state.settings.view = button.dataset.view;
+      if (state.reader && $("chapter")) {
+        document.querySelectorAll("[data-action='view']").forEach((item) => {
+          const on = item.dataset.view === state.settings.view;
+          item.classList.toggle("on", on);
+          item.setAttribute("aria-pressed", String(on));
+        });
+        paintChapter(false);
+      }
+      await saveSettings();
+    } else if (action === "cycle-theme") {
+      const order = ["auto", "dark", "light"];
+      const index = order.indexOf(state.settings.theme);
+      state.settings.theme = order[(index + 1) % order.length];
+      button.textContent = themeLabel();
+      await saveSettings();
+      const theme = $("set-theme");
+      if (theme) theme.value = state.settings.theme;
+    } else if (action === "prev" || action === "next") {
+      await stepChapter(action === "next" ? 1 : -1);
+    } else if (action === "tr-chapter") await beginTranslate("chapter");
+    else if (action === "re-chapter") await runJob(state.reader && state.reader.book.id, "chapter", state.reader ? state.reader.index : 0, true);
+    else if (action === "tr-book") await beginTranslate("book");
+    else if (action === "pause") {
+      state.pause = true;
+      button.disabled = true;
+      button.textContent = "Останавливаю…";
+    } else if (action === "resume") {
+      const job = state.job;
+      if (job) await runJob(job.bookId, job.mode || "book", job.chapterIndex || 0);
+    } else if (action === "export-txt") await exportAs("txt");
+    else if (action === "export-epub") await exportAs("epub");
+  }
+
+  async function stepChapter(delta) {
+    const reader = state.reader;
+    if (!reader) return;
+    const next = reader.index + delta;
+    if (next < 0 || next >= reader.chapters.length) return;
+    reader.index = next;
+    reader.book.position = { chapter: next, ratio: 0 };
+    await Knigi.db.putBook(reader.book);
+    const select = $("chapter-select");
+    if (select) select.value = String(next);
+    paintChapter(true);
+    const scroller = $("scroller");
+    if (scroller) scroller.scrollTop = 0;
+  }
+
+  async function onDelete(button) {
+    if (button.dataset.armed !== "1") {
+      button.dataset.armed = "1";
+      button.textContent = "Точно удалить?";
+      setTimeout(() => {
+        if (button.dataset.armed === "1") {
+          button.dataset.armed = "";
+          button.textContent = "Удалить";
+        }
+      }, 2500);
+      return;
+    }
+    const id = button.dataset.id;
+    await Knigi.db.deleteBook(id);
+    if (state.covers.has(id)) {
+      URL.revokeObjectURL(state.covers.get(id));
+      state.covers.delete(id);
+    }
+    await renderShelf();
+  }
+
+  async function runSearch(more) {
+    const input = $("q");
+    state.query = input ? input.value.trim() : state.query;
+    state.lang = $("search-lang") ? $("search-lang").value : state.lang;
+    if (!state.query) {
+      state.searchError = "Напишите название или автора.";
+      state.results = [];
+      paintResults();
+      return;
+    }
+    state.searching = true;
+    state.searchError = "";
+    if (!more) {
+      state.results = [];
+      state.next = "";
+      state.searchNote = "";
+    }
+    paintResults();
+    const goButton = $("search-go");
+    if (goButton) goButton.disabled = true;
+    try {
+      const page = more ? state.next : "";
+      const found = await Knigi.catalog.search(state.source, state.query, state.lang, page);
+      if (found.error && !(found.results || []).length) state.searchError = "Источники не ответили. Проверьте интернет.";
+      state.searchNote = found.note || "";
+      if (more) state.results = state.results.concat(found.results || []);
+      else state.results = found.results || [];
+      state.next = found.next || "";
+    } catch (error) {
+      state.searchError = failText(error);
+    } finally {
+      state.searching = false;
+      if (goButton) goButton.disabled = false;
+      paintResults();
+    }
+  }
+
+  function onChange(event) {
+    const target = event.target;
+    if (target.id === "chapter-select" && state.reader) {
+      state.reader.index = Number(target.value) || 0;
+      state.reader.book.position = { chapter: state.reader.index, ratio: 0 };
+      Knigi.db.putBook(state.reader.book).catch(() => {});
+      paintChapter(true);
+      const scroller = $("scroller");
+      if (scroller) scroller.scrollTop = 0;
+      return;
+    }
+    if (target.id === "set-target") state.settings.target = target.value;
+    else if (target.id === "set-theme") state.settings.theme = target.value;
+    else if (target.id === "set-engine") {
+      state.settings.engine = target.value;
+      paintEngineFields();
+    } else if (target.id === "set-key") {
+      const engine = Knigi.translate.engineOf(state.settings);
+      if (engine === "gemini") state.settings.geminiKey = target.value.trim();
+      else if (engine === "openrouter") state.settings.openrouterKey = target.value.trim();
+    } else return;
+    saveSettings();
+  }
+
+  function onSubmit(event) {
+    if (event.target.id !== "search-form") return;
+    event.preventDefault();
+    runSearch(false);
+  }
+
+  async function init() {
+    shell();
+    try {
+      state.settings = await Knigi.db.getSettings();
+    } catch {
+      state.settings = Object.assign({}, Knigi.db.DEFAULT_SETTINGS);
+    }
+    applySettings();
+    try {
+      const jobs = await Knigi.db.listJobs();
+      for (const job of jobs) {
+        if (job.status === "running") {
+          job.status = "paused";
+          await Knigi.db.putJob(job);
+        }
+      }
+    } catch {
+      /* jobs are optional until the first translation */
+    }
+    $("app").addEventListener("click", (event) => {
+      onClick(event).catch(() => {});
+    });
+    $("app").addEventListener("change", onChange);
+    $("app").addEventListener("input", onChange);
+    $("app").addEventListener("submit", onSubmit);
+    $("app").addEventListener("scroll", onScroll, true);
+    window.addEventListener("hashchange", () => {
+      show().catch(() => {});
+    });
+    document.addEventListener("change", (event) => {
+      if (event.target && event.target.id === "file-input" && event.target.files && event.target.files[0]) {
+        const file = event.target.files[0];
+        event.target.value = "";
+        openLocal(file);
+      }
+    });
+    window.addEventListener("pagehide", () => {
+      remember();
+    });
+    if (window.matchMedia) {
+      window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+        if (state.settings.theme === "auto") applySettings();
+      });
+    }
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/Books-/sw.js", { scope: "/Books-/" }).catch(() => {});
+    }
+    await show();
+  }
+
+  init();
+})();
